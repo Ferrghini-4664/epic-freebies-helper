@@ -1,0 +1,50 @@
+name: Sync upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 08:25 Beijing time
+    - cron: '25 0 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-fork-upstream-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Ferrghini-4664/epic-freebies-helper' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: ${{ github.event_name == 'schedule' }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Mirror upstream master and preserve this workflow
+        shell: bash
+        run: |
+          fork_head=$(git rev-parse HEAD)
+          git fetch --no-tags https://github.com/Ronchy2000/epic-freebies-helper.git refs/heads/master
+          upstream_head=$(git rev-parse FETCH_HEAD)
+
+          workflow=.github/workflows/sync-upstream.yml
+          workflow_blob=$(git rev-parse "HEAD:$workflow")
+          git read-tree "$upstream_head"
+          git update-index --add --cacheinfo "100644,$workflow_blob,$workflow"
+          tree=$(git write-tree)
+
+          if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]] &&
+             git merge-base --is-ancestor "$upstream_head" "$fork_head"; then
+            echo "Already synced to upstream $upstream_head" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" -p "$fork_head" -p "$upstream_head" -m "Sync upstream master at $upstream_head")
+          if ! git push origin "$commit:refs/heads/master"; then
+            echo "::error::Could not publish upstream $upstream_head. See the push error above."
+            exit 1
+          fi
+          echo "Synced to upstream $upstream_head" >> "$GITHUB_STEP_SUMMARY"
